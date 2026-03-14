@@ -251,6 +251,19 @@ Replaces `extract_data.py` + `extract_modifications.py`. ~30 lines.
      multimapper resolution (downstream script decides which to keep)
    - `--no-unal`: suppress unaligned reads in output
 
+   **Conservative parameters for transcript-level resolution** (Smith et al., 2024):
+   ```
+   bowtie2 --very-sensitive -L 18 -D 50 -k 100 --no-unal
+   ```
+   - `-L 18` / `-D 50`: even individual transcript IDs can be resolved at
+     this setting, but this is likely overkill for anticodon-level
+     quantification where isodecoders are collapsed anyway. Provided as
+     an option for users who want maximum alignment exhaustiveness at
+     the cost of runtime.
+
+   The pipeline will default to `-L 14 -D 25` (anticodon-level) and expose
+   a `params.bowtie2_args` parameter for users to override.
+
 2. **Modification calling: yes, as a configurable option (enabled by default).**
    The lab's use case is optimising CDS sequences for cell-line-specific
    translation, which requires knowing the *functional* anticodon repertoire —
