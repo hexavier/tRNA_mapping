@@ -236,9 +236,20 @@ Replaces `extract_data.py` + `extract_modifications.py`. ~30 lines.
 
 1. **Aligner: Bowtie2**. "Bowtie2 was designed to align reads accurately and
    quickly and is the most frequently used aligner for tRNA-Seq" (Smith et al.,
-   2024). Use `--very-sensitive -k 100 --no-unal` to capture multimappers for
-   ~70 nt tRNA reads. SHRiMP is an alternative if alignment quality issues
-   arise, but Bowtie2 is the established default for this application.
+   2024). SHRiMP is an alternative if alignment quality issues arise, but
+   Bowtie2 is the established default for this application.
+
+   **Optimised parameters for anticodon-level resolution** (Smith et al., 2024):
+   ```
+   bowtie2 --very-sensitive -L 14 -D 25 -k 100 --no-unal
+   ```
+   - `-L 14`: shorter seed length (default 20) — important for the short,
+     highly similar tRNA sequences to find correct seed alignments
+   - `-D 25`: more seed extension attempts (default 15) — more exhaustive
+     search needed because tRNA isodecoders differ by only a few bases
+   - `-k 100`: report up to 100 alignments per read — needed for
+     multimapper resolution (downstream script decides which to keep)
+   - `--no-unal`: suppress unaligned reads in output
 
 2. **Modification calling: yes, as a configurable option (enabled by default).**
    The lab's use case is optimising CDS sequences for cell-line-specific
