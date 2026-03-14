@@ -51,47 +51,70 @@ These are the algorithmic steps that must produce equivalent results:
 
 ## Architecture: Nextflow pipeline
 
-### Proposed process graph
+### Process graph
 
 ```
-                    ┌─────────────────────────┐
-                    │  PREPARE_REFERENCE       │  (run once)
-                    │  - tRNAscan-SE           │
-                    │  - mask genome           │
-                    │  - build artificial genome│
-                    │  - cluster mature tRNAs  │
-                    │  - index references      │
-                    └───────────┬──────────────┘
-                                │
-              ┌─────────────────┼─────────────────┐
-              ▼                 ▼                  ▼
-        ┌──────────┐     ┌──────────┐       ┌──────────┐
-        │ SAMPLE 1 │     │ SAMPLE 2 │  ...  │ SAMPLE N │
-        └────┬─────┘     └────┬─────┘       └────┬─────┘
-             │                │                   │
-             ▼                ▼                   ▼
-      ┌─────────────────────────────────────────────────┐
-      │  Per-sample processes (parallelised by Nextflow)│
-      │                                                 │
-      │  1. TRIM_READS        (fastp)                   │
-      │  2. MAP_ARTIFICIAL    (bowtie2 or STAR)         │
-      │  3. FILTER_TRNA_READS (Python: genome filter +  │
-      │                        mature selection)        │
-      │  4. MAP_CLUSTERS      (bowtie2 or STAR)         │
-      │  5. RESOLVE_MULTIMAPPERS (Python: anticodon     │
-      │                           resolution)           │
-      │  6. CALL_MODIFICATIONS (bcftools) [optional]    │
-      │  7. QUANTIFY          (Python: RPM per anticodon│
-      │                        + optional mod adjust)   │
-      └──────────────────────┬──────────────────────────┘
-                             │
+     genome.fa ──┐                    ┌── pre-computed reference bundle
+                 ▼                    ▼
+          ┌─────────────────────────────────────┐
+          │  PREPARE_REFERENCE (sub-workflow)    │
+          │  Only runs if genome.fa provided;    │
+          │  skipped if pre-computed bundle given │
+          │                                      │
+          │  1. TRNASCAN_SE  (predict tRNA genes)│
+          │  2. MASK_GENOME  (bedtools maskfasta)│
+          │  3. BUILD_PRETRNA (extract ±50nt,    │
+          │                    remove introns)   │
+          │  4. BUILD_ARTIFICIAL (cat masked +   │
+          │                      pre-tRNAs)      │
+          │  5. ADD_CCA      (Python: CCA tail,  │
+          │                   filter pseudogenes)│
+          │  6. CLUSTER      (Python: group      │
+          │                   identical seqs)    │
+          │  7. INDEX        (bowtie2-build,     │
+          │                   samtools faidx)    │
+          └──────────────┬──────────────────────┘
+                         │ reference bundle
+                         ▼
+   sample_1.fq ──┐  sample_2.fq ──┐       sample_N.fq ──┐
+                  ▼                ▼                      ▼
+      ┌──────────────────────────────────────────────────────┐
+      │  Per-sample processes (parallelised by Nextflow)     │
+      │                                                      │
+      │  1. TRIM_READS         (fastp)                       │
+      │  2. MAP_ARTIFICIAL     (bowtie2 → artificial genome) │
+      │  3. FILTER_GENOME      (Python: discard non-tRNA)    │
+      │  4. FILTER_MATURE      (Python: keep mature only)    │
+      │  5. MAP_CLUSTERS       (bowtie2 → clustered tRNAs)   │
+      │  6. RESOLVE_MULTIMAPPERS (Python: anticodon-aware)   │
+      │  7. CALL_MODIFICATIONS (bcftools) ──── if enabled    │
+      │  8. COUNT_ALLELES      (Python/pysam) ─ if enabled   │
+      │  9. QUANTIFY           (Python: RPM per anticodon,   │
+      │                         + mod redistribution if on)  │
+      └──────────────────────┬───────────────────────────────┘
+                             │ per-sample RPMs + QC logs
                              ▼
-                   ┌───────────────────┐
-                   │ AGGREGATE_RESULTS │
-                   │ - merge RPM matrix│
-                   │ - merge mod calls │
-                   │ - QC report       │
-                   └───────────────────┘
+                   ┌───────────────────────┐
+                   │ AGGREGATE_RESULTS     │
+                   │ - merge RPM matrix    │
+                   │ - merge mod calls     │
+                   │ - MultiQC HTML report │
+                   └───────────────────────┘
+```
+
+### Pipeline parameters
+
+```
+// Input (one of these two is required)
+params.genome_fasta   = null    // Path to genome FASTA → runs PREPARE_REFERENCE
+params.trna_reference = null    // Path to pre-computed bundle → skips preparation
+
+// Samples
+params.input          = null    // Samplesheet CSV: sample_id, fastq_1, [fastq_2]
+
+// Options
+params.skip_modification_calling = false  // Set true to skip mod calling
+params.outdir         = './results'
 ```
 
 ### File structure for the new pipeline
@@ -209,9 +232,7 @@ Replaces `extract_data.py` + `extract_modifications.py`. ~30 lines.
 
 ---
 
-## Key decisions
-
-### Confirmed
+## Key decisions — all confirmed
 
 1. **Aligner: Bowtie2**. "Bowtie2 was designed to align reads accurately and
    quickly and is the most frequently used aligner for tRNA-Seq" (Smith et al.,
@@ -219,26 +240,53 @@ Replaces `extract_data.py` + `extract_modifications.py`. ~30 lines.
    ~70 nt tRNA reads. SHRiMP is an alternative if alignment quality issues
    arise, but Bowtie2 is the established default for this application.
 
-### Still to confirm
+2. **Modification calling: yes, as a configurable option (enabled by default).**
+   The lab's use case is optimising CDS sequences for cell-line-specific
+   translation, which requires knowing the *functional* anticodon repertoire —
+   not just what's encoded in the genome but what's actually recognised after
+   post-transcriptional modification. The pipeline will expose a parameter
+   (e.g., `--skip_modification_calling`) to disable this step for users who
+   only need raw isodecoder abundances. When enabled, bcftools calls variants,
+   a Python script counts alleles at those sites (replacing GATK3
+   ASEReadCounter), and `compute_expression.py` redistributes reads at
+   modified anticodon positions. Both `rpm` (modification-aware) and
+   `rpm_nomod` (raw) columns are always emitted so users can compare.
 
-2. **Modification calling**: Is this needed for your use case? If you only want
-   relative isodecoder abundances, the modification redistribution step can be
-   skipped entirely, which removes the bcftools/pysam dependency from the
-   per-sample path.
+3. **Pre-mapping strategy: keep the artificial genome approach.** No changes to
+   the core logic. Mask tRNA loci in the reference, extract pre-tRNAs with
+   ±50 nt flanking, concatenate to form the artificial genome, map reads to it,
+   then filter. This is the established method and avoids subtle biases from
+   reads mapping preferentially to non-tRNA homologous regions.
 
-3. **Pre-mapping strategy**: The artificial genome approach (masked genome +
-   pre-tRNAs) is clever but complex. An alternative is to simply map to the
-   full genome first, extract reads mapping to tRNA loci, then remap to
-   clusters. This is conceptually simpler but may behave differently for reads
-   at tRNA locus boundaries. Recommend keeping the original approach for now.
+4. **tRNAscan-SE: sub-workflow with pre-cached references (Option C).** The
+   pipeline accepts either:
+   - A genome FASTA → runs the full `PREPARE_REFERENCE` sub-workflow
+     (tRNAscan-SE prediction, masking, clustering, indexing)
+   - A pre-computed reference bundle (BED12 + clustered FASTAs + indexes)
+     → skips directly to the per-sample processing
 
-4. **tRNAscan-SE in the pipeline or external input**: Running tRNAscan-SE is
-   slow and only needed once per genome. Could be a separate workflow or accept
-   pre-computed BED12 as input.
+   For human hg38, a pre-built reference bundle will be cached/distributed so
+   most users never need to run tRNAscan-SE. The sub-workflow exists for users
+   working with non-standard genomes or custom tRNA annotations. Nextflow's
+   built-in caching (`-resume`) ensures the sub-workflow only runs once even
+   if the pipeline is re-run with additional samples.
 
-5. **Output format**: Current output is CSV. Consider also outputting a
-   MultiQC-compatible report and/or an AnnData/h5ad object if downstream
-   analysis is in Python.
+   **Input parameter logic:**
+   ```
+   params.genome_fasta      = null   // provide this to run from scratch
+   params.trna_reference    = null   // OR provide this to skip preparation
+   ```
+   The pipeline validates that exactly one of these is provided.
+
+5. **Output format: CSV primary + MultiQC integration.**
+   - **Primary output:** `results_rpm.csv` (samples × anticodons, with both
+     `rpm` and `rpm_nomod` columns) and `modifications.csv` (when modification
+     calling is enabled)
+   - **QC reporting:** Each process emits log files in MultiQC-compatible
+     format. The final `AGGREGATE` step runs MultiQC to produce an HTML report
+     covering: fastp trimming stats, Bowtie2 alignment rates, reads passing
+     each filter, per-sample tRNA coverage, and read length distributions.
+   - No AnnData/h5ad — not needed for the current use case.
 
 ---
 
