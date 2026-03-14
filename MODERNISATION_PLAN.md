@@ -209,12 +209,17 @@ Replaces `extract_data.py` + `extract_modifications.py`. ~30 lines.
 
 ---
 
-## Key decisions to confirm before implementation
+## Key decisions
 
-1. **Aligner choice**: Bowtie2 is proposed. STAR is an alternative but heavier.
-   Bowtie2 with `--very-sensitive -k 100 --no-unal` should capture multimappers
-   adequately for ~70 nt tRNA reads. Need to verify concordance with Segemehl
-   results on a test dataset.
+### Confirmed
+
+1. **Aligner: Bowtie2**. "Bowtie2 was designed to align reads accurately and
+   quickly and is the most frequently used aligner for tRNA-Seq" (Smith et al.,
+   2024). Use `--very-sensitive -k 100 --no-unal` to capture multimappers for
+   ~70 nt tRNA reads. SHRiMP is an alternative if alignment quality issues
+   arise, but Bowtie2 is the established default for this application.
+
+### Still to confirm
 
 2. **Modification calling**: Is this needed for your use case? If you only want
    relative isodecoder abundances, the modification redistribution step can be
